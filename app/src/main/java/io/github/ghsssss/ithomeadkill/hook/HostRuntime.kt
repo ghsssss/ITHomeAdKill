@@ -159,8 +159,12 @@ internal class HostRuntime(
     }
 
     fun viewChanged(view: View) {
-        val activity = activityOf(view.context) ?: return
-        screens[activity]?.let(::requestSweep)
+        val activity = activityOf(view.context)
+        if (activity != null) {
+            screens[activity]?.let(::requestSweep)
+        } else {
+            screens.values.firstOrNull { it.root.get() === view.rootView }?.let(::requestSweep)
+        }
     }
 
     fun desiredVisibility(view: View, value: Int): Int {
@@ -207,6 +211,7 @@ internal class HostRuntime(
                     val view = chain.args[0] as? WebView ?: return@observe
                     webVersions.remove(view)
                     articleStyle(view)
+                    viewChanged(view)
                 })
                 return
             }
@@ -285,6 +290,7 @@ internal class HostRuntime(
                     for (index in 0 until view.childCount) {
                         val card = view.getChildAt(index)
                         val markers = mutableListOf<Pair<String, String>>()
+                        val webUrls = mutableListOf<String>()
                         var webPromo = false
                         var adSignature = false
                         var cardVisited = 0
@@ -294,6 +300,7 @@ internal class HostRuntime(
                             if (part is TextView && key in setOf("tv_small_tags", "tv_title")) markers += key to part.text.toString()
                             if (key == "ad_title_creative_btn_layout" || key == "ad_contentPanel") adSignature = true
                             if (key == "ll_web" && isMain(activity)) webPromo = true
+                            if (part is WebView) part.url?.let(webUrls::add)
                             if (part is ViewGroup && part !is WebView) for (i in 0 until part.childCount) inspect(part.getChildAt(i))
                         }
                         inspect(card)
@@ -302,6 +309,7 @@ internal class HostRuntime(
                             hasAdSignature = adSignature,
                             hasWebContainer = webPromo,
                             markers = markers,
+                            webUrls = webUrls,
                         ) || (entryName(card) == "fl_slide" && isMain(activity) && enabled(Toggle.HOME_CAROUSEL))
                         setHidden(card, hide)
                     }
