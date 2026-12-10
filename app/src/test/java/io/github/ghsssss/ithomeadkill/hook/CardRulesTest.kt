@@ -98,6 +98,55 @@ class CardRulesTest {
         assertNull(CardRules.classify(listOf("tv_small_tags" to "事件日历")))
     }
 
+    @Test fun localRedPacketTemplateIsAConfirmedWebPromotion() {
+        assertTrue(CardRules.isConfirmedWebPromo(true, emptyList(), listOf(redPacketUrl)))
+    }
+
+    @Test fun redPacketTemplateBelongsOnlyToWebPromos() {
+        for (ads in listOf(false, true)) for (webPromos in listOf(false, true)) {
+            for (adSignature in listOf(false, true)) {
+                assertEquals("ads=$ads webPromos=$webPromos signature=$adSignature", webPromos,
+                    CardRules.shouldHide(settings(Toggle.AD_CARDS to ads, Toggle.WEB_PROMOS to webPromos),
+                        adSignature, true, emptyList(), listOf(redPacketUrl)))
+            }
+        }
+        assertFalse(CardRules.shouldHide(settings(Toggle.MASTER to false), false, true,
+            emptyList(), listOf(redPacketUrl)))
+        assertFalse(CardRules.shouldHide(null, false, true, emptyList(), listOf(redPacketUrl)))
+    }
+
+    @Test fun redPacketTemplateRequiresTheExactHostPrivateFileInsideAWebCard() {
+        assertFalse(CardRules.isConfirmedWebPromo(false, emptyList(), listOf(redPacketUrl)))
+        val unrelated = listOf(
+            redPacketUrl.replace("hongbao.html", "loginGuidePro.html"),
+            redPacketUrl.replace("hongbao.html", "hongbao.html.bak"),
+            redPacketUrl.replace("hongbao.html", "news.html?next=hongbao.html"),
+            redPacketUrl.replace("com.ruanmei.ithome", "another.package"),
+            redPacketUrl.replace("fragment/hongbao.html", "NewsTemplate/index.html"),
+            redPacketUrl.replace("file:///", "https://example.com/"),
+            redPacketUrl.replace("file:///", "file://example.com/"),
+            "https://www.ithome.com/0/888/888.htm?title=无门槛红包",
+            "file:///sdcard/news_html_template/fragment/hongbao.html",
+            "file:///data/user/0/com.ruanmei.ithome/files/news_html_template/fragment/../hongbao.html",
+            "about:blank", "", "not a valid URI",
+        )
+        for (url in unrelated) {
+            assertFalse(url, CardRules.isConfirmedWebPromo(true, emptyList(), listOf(url)))
+            assertFalse(url, CardRules.shouldHide(settings(), false, true, emptyList(), listOf(url)))
+        }
+        assertNull(CardRules.classify(listOf("tv_title" to "无门槛红包")))
+        assertNull(CardRules.classify(listOf("tv_title" to "普通新闻介绍无门槛红包")))
+    }
+
+    @Test fun exactRedPacketTemplateSupportsAndroidUserDirectoriesAndQuerySuffixes() {
+        for (url in listOf(redPacketUrl, redPacketUrl.replace("/user/0/", "/user/10/"),
+            redPacketUrl.replace("/user/0/", "/data/"), "$redPacketUrl?theme=dark#hongbao")) {
+            assertTrue(url, CardRules.isConfirmedWebPromo(true, emptyList(), listOf(url)))
+        }
+    }
+
+    private val redPacketUrl = "file:///data/user/0/com.ruanmei.ithome/files/news_html_template/fragment/hongbao.html"
+
     @Test fun unknownWebCardsRemainVisible() {
         assertTrue(CardRules.isConfirmedWebPromo(true, listOf("tv_small_tags" to "广告")))
         assertFalse(CardRules.isConfirmedWebPromo(true, emptyList()))
