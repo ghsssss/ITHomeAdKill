@@ -16,6 +16,8 @@ concurrency:
 
 env:
   MODULE_REPO: Xposed-Modules-Repo/io.github.ghsssss.ithomeadkill
+  # Public certificate pin for the permanent release keystore.
+  ITHOME_RELEASE_CERT_SHA256: d1f4a9703966a542bd358fcf1b53c870624f5597b22f254e63a406eae0b12dc1
 
 jobs:
   build:
@@ -77,6 +79,35 @@ jobs:
           echo "apk=${APK_NAME}" >> "$GITHUB_OUTPUT"
           echo "版本: ${VERSION_NAME} (${VERSION_CODE}) -> ${APK_NAME}"
 
+      - name: Prepare permanent release signing key
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_B64 }}
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${RELEASE_KEYSTORE_BASE64}" || -z "${RELEASE_KEYSTORE_PASSWORD}" ]]; then
+            echo "::error::The permanent release-signing GitHub secrets are missing."
+            exit 1
+          fi
+          KEYSTORE="${RUNNER_TEMP}/ithomeadkill-release.p12"
+          printf '%s' "${RELEASE_KEYSTORE_BASE64}" | base64 --decode > "${KEYSTORE}"
+          chmod 600 "${KEYSTORE}"
+          keytool -list -keystore "${KEYSTORE}" -storetype PKCS12 \
+            -alias ithomeadkill-release -storepass:env RELEASE_KEYSTORE_PASSWORD > /dev/null
+          ACTUAL_CERT_SHA256="$(keytool -list -v -keystore "${KEYSTORE}" -storetype PKCS12 \
+            -alias ithomeadkill-release -storepass:env RELEASE_KEYSTORE_PASSWORD \
+            | awk -F': ' '/^[[:space:]]*SHA256:/ { gsub(/:/, "", $2); print tolower($2) }')"
+          if [[ "${ACTUAL_CERT_SHA256}" != "${ITHOME_RELEASE_CERT_SHA256}" ]]; then
+            echo "::error::The release keystore certificate does not match the pinned certificate."
+            exit 1
+          fi
+          {
+            echo "ITHOME_RELEASE_KEYSTORE_FILE=${KEYSTORE}"
+            echo "ITHOME_RELEASE_KEYSTORE_PASSWORD=${RELEASE_KEYSTORE_PASSWORD}"
+          } >> "$GITHUB_ENV"
+          echo "Verified permanent release-signing certificate."
+
       - name: Build optimized release APK
         run: >-
           ./gradlew --no-daemon --stacktrace testDebugUnitTest lintRelease assembleRelease
@@ -89,17 +120,38 @@ jobs:
           cp app/build/outputs/apk/release/app-release.apk "dist/${{ steps.ver.outputs.apk }}"
           ls -l dist
 
-      - name: Verify versionCode in APK
+      - name: Verify versionCode and release signer
+        env:
+          EXPECTED_CERT_SHA256: ${{ env.ITHOME_RELEASE_CERT_SHA256 }}
         run: |
+          set -euo pipefail
           APK=$(ls dist/*.apk)
           BT=$(ls -d "$ANDROID_HOME"/build-tools/* 2>/dev/null | sort -V | tail -1 || true)
           if [[ -n "${BT}" && -x "${BT}/aapt2" ]]; then
             BADGING=$("${BT}/aapt2" dump badging "$APK" | head -1)
             echo "$BADGING"
             echo "$BADGING" | grep -q "versionCode='${{ steps.ver.outputs.code }}'" \
-              || { echo "versionCode 注入失败，期望 ${{ steps.ver.outputs.code }}"; exit 1; }
+              || { echo "版本号注入失败，期望 ${{ steps.ver.outputs.code }}"; exit 1; }
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            echo "::error::aapt2 is required to verify release APK metadata."
+            exit 1
           else
-            echo "未找到 aapt2，跳过校验"
+            echo "未找到 aapt2，跳过 PR 构建版本号校验"
+          fi
+
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            if [[ -z "${BT}" || ! -x "${BT}/apksigner" ]]; then
+              echo "::error::apksigner is required to verify the permanent release certificate."
+              exit 1
+            fi
+            "${BT}/apksigner" verify "$APK"
+            ACTUAL_CERT_SHA256="$("${BT}/apksigner" verify --print-certs "$APK" \
+              | awk -F': ' '/^Signer #1 certificate SHA-256 digest:/ { print tolower($2) }')"
+            if [[ "${ACTUAL_CERT_SHA256}" != "${EXPECTED_CERT_SHA256}" ]]; then
+              echo "::error::Release APK certificate does not match the pinned permanent key."
+              exit 1
+            fi
+            echo "Verified fixed release-signing certificate."
           fi
 
       - uses: actions/upload-artifact@v4
@@ -138,24 +190,36 @@ jobs:
           # 必须排除当前 tag：重发同一版本时它会指向新提交，
           # 用 HEAD^ 会匹配到自身，导致文案范围为空
           PREV="$(git describe --tags --abbrev=0 --exclude="${TAG}" HEAD 2>/dev/null || true)"
-          if [[ -n "${PREV}" ]]; then
-            RANGE="${PREV}..HEAD"
-            echo "提交范围: ${RANGE}"
+          NOTES_FILE="release-notes/${VERSION_NAME}.md"
+          if [[ -s "${NOTES_FILE}" ]]; then
+            echo "使用版本说明: ${NOTES_FILE}"
+            {
+              cat "${NOTES_FILE}"
+              if [[ -n "${PREV}" ]]; then
+                echo
+                echo "完整变更: https://github.com/${GITHUB_REPOSITORY}/compare/${PREV}...${TAG}"
+              fi
+            } > notes.md
           else
-            RANGE="HEAD"
-            echo "未找到上一个 tag，使用全量提交"
-          fi
-          {
-            echo "## 更新内容"
-            echo
-            # 过滤掉 CI 自身的提交，只保留功能/文档类改动
-            git log --no-merges --pretty=format:'- %s' "${RANGE}" | grep -v -- '^- ci: ' || true
-            echo
             if [[ -n "${PREV}" ]]; then
-              echo
-              echo "完整变更: https://github.com/${GITHUB_REPOSITORY}/compare/${PREV}...${TAG}"
+              RANGE="${PREV}..HEAD"
+              echo "提交范围: ${RANGE}"
+            else
+              RANGE="HEAD"
+              echo "未找到上一个 tag，使用全量提交"
             fi
-          } > notes.md
+            {
+              echo "## 更新内容"
+              echo
+              # 过滤掉 CI 自身的提交，只保留功能/文档类改动
+              git log --no-merges --pretty=format:'- %s' "${RANGE}" | grep -v -- '^- ci: ' || true
+              echo
+              if [[ -n "${PREV}" ]]; then
+                echo
+                echo "完整变更: https://github.com/${GITHUB_REPOSITORY}/compare/${PREV}...${TAG}"
+              fi
+            } > notes.md
+          fi
           echo '--- notes.md ---'
           cat notes.md
 

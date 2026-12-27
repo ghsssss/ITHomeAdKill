@@ -44,7 +44,7 @@
 ./gradlew testDebugUnitTest lintRelease assembleRelease
 ```
 
-产物位于 `app/build/outputs/apk/release/app-release.apk`。当前沿用既有 Debug 签名保持已安装版本的覆盖兼容，构建发布仍须使用原有 keystore；Release 在此表示关闭调试并启用代码/资源优化，不表示更换签名。Xposed 元数据入口的精确保留规则位于 `app/src/main/keepRules/`。
+产物位于 `app/build/outputs/apk/release/app-release.apk`。本机和 PR 构建使用 Debug 测试签名；打 `v*` 版本 tag 的正式构建只使用固定 release keystore，并在发布前验证 APK 证书指纹。固定密钥和备份要求见 [正式包签名策略](docs/release-signing.md)。v1.4 使用过渡签名，与固定密钥不同，现有 v1.4 安装不能直接升级到后续正式版本；安装新版本前先备份应用数据，再卸载旧版本。Xposed 元数据入口的精确保留规则位于 `app/src/main/keepRules/`。
 
 ## 查看拦截日志
 

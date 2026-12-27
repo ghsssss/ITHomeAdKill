@@ -26,10 +26,35 @@ android {
         versionCode = vCode
     }
 
+    val releaseStorePath = providers.environmentVariable("ITHOME_RELEASE_KEYSTORE_FILE").orNull
+    val releaseStorePassword = providers.environmentVariable("ITHOME_RELEASE_KEYSTORE_PASSWORD").orNull
+
+    signingConfigs {
+        create("permanentRelease") {
+            releaseStorePath?.let { storeFile = file(it) }
+            storePassword = releaseStorePassword
+            keyAlias = "ithomeadkill-release"
+            keyPassword = releaseStorePassword
+            storeType = "PKCS12"
+        }
+    }
+
     buildTypes {
         release {
-            // Published builds previously used the debug signer. Preserve update compatibility.
-            signingConfig = signingConfigs.getByName("debug")
+            val isVersionTag = providers.environmentVariable("GITHUB_REF").orNull
+                ?.startsWith("refs/tags/v") == true
+            signingConfig = if (isVersionTag) {
+                check(!releaseStorePath.isNullOrBlank() && !releaseStorePassword.isNullOrBlank()) {
+                    "Version-tag builds require the permanent release keystore secrets."
+                }
+                check(file(releaseStorePath!!).isFile) {
+                    "The permanent release keystore file is missing."
+                }
+                signingConfigs.getByName("permanentRelease")
+            } else {
+                // Local and pull-request builds remain test-installable, never release-signed.
+                signingConfigs.getByName("debug")
+            }
             optimization {
                 enable = true
             }
